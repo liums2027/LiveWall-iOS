@@ -17,8 +17,6 @@ targets:
       - path: Sources
         excludes:
           - Info.plist
-    info:
-      path: Sources/Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.livewall.app

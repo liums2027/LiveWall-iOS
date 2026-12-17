@@ -39,6 +39,8 @@ jobs:
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/LiveWall.app Payload/
+          echo "--- Verifying Info.plist photo permissions ---"
+          plutil -p Payload/LiveWall.app/Info.plist | grep -E "NSPhotoLibrary|CFBundle"
           zip -qry LiveWall.ipa Payload
           ls -lh LiveWall.ipa
 

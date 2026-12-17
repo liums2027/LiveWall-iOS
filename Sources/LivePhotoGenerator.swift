@@ -292,24 +292,33 @@ final class LivePhotoGenerator {
         metadataAdaptor.append(AVTimedMetadataGroup(items: [stillItem], timeRange: stillTimeRange))
         metadataInput.markAsFinished()
 
-        // Pump video & audio buffers concurrently
+        // Pump video & audio buffers concurrently with unbalanced-leave guards
         let totalSecs = max(0.1, safeDur)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let group = DispatchGroup()
 
             group.enter()
             let videoQueue = DispatchQueue(label: "livewall.video.encode")
+            var videoFinished = false
             videoWriterInput.requestMediaDataWhenReady(on: videoQueue) {
+                if videoFinished { return }
                 while videoWriterInput.isReadyForMoreMediaData {
+                    if writer.status != .writing {
+                        videoFinished = true
+                        videoWriterInput.markAsFinished()
+                        group.leave()
+                        return
+                    }
                     if let sample = videoReaderOutput.copyNextSampleBuffer() {
                         let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
                         let ratio = min(1.0, max(0.0, pts / totalSecs))
                         progress(0.15 + ratio * 0.55, "正在编码实况视频 \(Int(ratio * 100))%...")
                         videoWriterInput.append(sample)
                     } else {
+                        videoFinished = true
                         videoWriterInput.markAsFinished()
                         group.leave()
-                        break
+                        return
                     }
                 }
             }
@@ -317,14 +326,23 @@ final class LivePhotoGenerator {
             if let aOut = audioReaderOutput, let aIn = audioWriterInput {
                 group.enter()
                 let audioQueue = DispatchQueue(label: "livewall.audio.encode")
+                var audioFinished = false
                 aIn.requestMediaDataWhenReady(on: audioQueue) {
+                    if audioFinished { return }
                     while aIn.isReadyForMoreMediaData {
+                        if writer.status != .writing {
+                            audioFinished = true
+                            aIn.markAsFinished()
+                            group.leave()
+                            return
+                        }
                         if let sample = aOut.copyNextSampleBuffer() {
                             aIn.append(sample)
                         } else {
+                            audioFinished = true
                             aIn.markAsFinished()
                             group.leave()
-                            break
+                            return
                         }
                     }
                 }
