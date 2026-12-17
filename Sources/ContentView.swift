@@ -376,7 +376,7 @@ struct ContentView: View {
                 videoDuration = max(0.5, dur)
                 startSec = 0
                 durationSec = min(2.0, max(0.8, dur))
-                coverOffsetSec = 0
+                coverOffsetSec = max(0, durationSec - 0.1)
                 cropX = 0.5
                 cropY = 0.5
 

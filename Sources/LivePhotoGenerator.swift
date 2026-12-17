@@ -29,7 +29,7 @@ struct LivePhotoOptions {
     var cropXRatio: CGFloat // 0.0 ... 1.0
     var cropYRatio: CGFloat // 0.0 ... 1.0
     var muteAudio: Bool
-    var targetFPS: Int32 = 30
+    var targetFPS: Int32 = 60
 }
 
 enum LivePhotoError: LocalizedError {
@@ -72,7 +72,8 @@ final class LivePhotoGenerator {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let movURL = tempDir.appendingPathComponent("IMG_LIVE.MOV")
-        let jpgURL = tempDir.appendingPathComponent("IMG_LIVE.JPG")
+        let useHEIC = (CGImageDestinationCopyTypeIdentifiers() as? [String])?.contains(UTType.heic.identifier) ?? false
+        let imgURL = tempDir.appendingPathComponent(useHEIC ? "IMG_LIVE.HEIC" : "IMG_LIVE.JPG")
 
         progress(0.10, "正在分析视频与构图...")
         try await exportPairedMOV(
@@ -84,15 +85,16 @@ final class LivePhotoGenerator {
         )
 
         progress(0.75, "正在提取高清封面帧...")
-        try await exportPairedJPG(
+        try await exportPairedImage(
             fromMOV: movURL,
-            outputURL: jpgURL,
+            outputURL: imgURL,
+            useHEIC: useHEIC,
             assetIdentifier: assetIdentifier,
             coverOffsetSeconds: options.coverOffsetSeconds
         )
 
         progress(0.90, "正在写入 iPhone 系统相册...")
-        try await saveToPhotoLibrary(photoURL: jpgURL, videoURL: movURL)
+        try await saveToPhotoLibrary(photoURL: imgURL, videoURL: movURL)
         progress(1.0, "完成！")
     }
 
@@ -207,14 +209,14 @@ final class LivePhotoGenerator {
         contentIdItem.dataType = kCMMetadataBaseDataType_UTF8 as String
         writer.metadata = [contentIdItem]
 
-        // Video Writer Input (H.264 High Profile)
+        // Video Writer Input: Native HEVC (H.265) 60fps for iOS 17+ Lock Screen Settling Effect
         let videoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: Int(renderSize.width),
             AVVideoHeightKey: Int(renderSize.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 10_000_000,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoAverageBitRateKey: 12_000_000,
+                AVVideoExpectedSourceFrameRateKey: Int(options.targetFPS),
             ],
         ]
         let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
@@ -359,11 +361,12 @@ final class LivePhotoGenerator {
         }
     }
 
-    // MARK: - 2. Extract Cover Frame + Inject Apple MakerNote Key "17"
+    // MARK: - 2. Extract Cover Frame (HEIC/JPEG) + Inject Apple MakerNote Key "17"
 
-    private static func exportPairedJPG(
+    private static func exportPairedImage(
         fromMOV movURL: URL,
         outputURL: URL,
+        useHEIC: Bool,
         assetIdentifier: String,
         coverOffsetSeconds: Double
     ) async throws {
@@ -379,14 +382,14 @@ final class LivePhotoGenerator {
             let result = try await generator.image(at: targetTime)
             cgImage = result.image
         } catch {
-            // Fallback to frame 0
             let result = try await generator.image(at: .zero)
             cgImage = result.image
         }
 
+        let utType = useHEIC ? UTType.heic.identifier : UTType.jpeg.identifier
         guard let dest = CGImageDestinationCreateWithURL(
             outputURL as CFURL,
-            UTType.jpeg.identifier as CFString,
+            utType as CFString,
             1,
             nil
         ) else {
@@ -471,11 +474,12 @@ final class LivePhotoGenerator {
         let originX = maxX * min(1, max(0, cropXRatio))
         let originY = maxY * min(1, max(0, cropYRatio))
 
-        // Target high-res iPhone wallpaper dimensions (max 1170x2532)
-        let maxOutW: CGFloat = aspectMode == .iphoneLock ? 1170 : 1080
-        let scale = cropW > maxOutW ? (maxOutW / cropW) : 1.0
-        let outW = max(2, Int(round(cropW * scale)) & ~1)
-        let outH = max(2, Int(round(cropH * scale)) & ~1)
+        // Always scale to crisp Full-HD iPhone wallpaper resolution (16-px aligned)
+        // so low-res source videos (e.g. 540p/720p) pass iOS 17+ Lock Screen validation
+        let targetW: CGFloat = aspectMode == .iphoneLock ? 1168 : 1088
+        let scale = targetW / max(1, cropW)
+        let outW = max(16, (Int(round(cropW * scale)) / 16) * 16)
+        let outH = max(16, (Int(round(cropH * scale)) / 16) * 16)
 
         let finalTransform = normalize
             .concatenating(CGAffineTransform(translationX: -originX, y: -originY))
